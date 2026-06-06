@@ -34,9 +34,70 @@ class Program
         {
             return Diff(args);
         }
+        else if (args[0] == "run")
+        {
+            return RunApp(args);
+        }
         else
         {
             return Page(args);
+        }
+    }
+
+    public int RunApp(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.WriteLine(">>> Missing app <<<");
+            return 1;
+        }
+
+        var app = args[1];
+        var appArgs = new string[0];
+        if (args.Length > 2)
+        {
+            appArgs = new string[args.Length - 2];
+            for (int i = 2; i < args.Length; i++)
+            {
+                appArgs[i - 2] = args[i];
+            }
+        }
+
+        // TODO: Need to run the child process so that it gets terminated if we are terminated.
+        var psi = new System.Diagnostics.ProcessStartInfo(app, appArgs);
+        var process = new System.Diagnostics.Process();
+        process.StartInfo = psi;
+        psi.RedirectStandardOutput = true;
+        process.OutputDataReceived += (object sender, DataReceivedEventArgs e) => { Process_AppDataReceived(true, sender, e); };
+        psi.RedirectStandardError = true;
+        process.ErrorDataReceived += (object sender, DataReceivedEventArgs e) => { Process_AppDataReceived(false, sender, e); };
+
+        process.Start();
+
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        process.WaitForExit();
+
+        return process.ExitCode;
+    }
+
+    private object m_lock = new object();
+    private bool m_output = true; // If false, the last data from the app was standard error, not standard output
+
+    private void Process_AppDataReceived(bool output, object sender, DataReceivedEventArgs e)
+    {
+        lock (m_lock)
+        {
+            // TODO: Color the output? We can decide which color to use based on output
+            if (output)
+            {
+                Console.WriteLine("out: " + e.Data);
+            }
+            else
+            {
+                Console.WriteLine("err: " + e.Data);
+            }
+            m_output = output;
         }
     }
 
@@ -218,6 +279,7 @@ class Program
         Console.WriteLine();
         Console.WriteLine("  page <filename> [<pattern>]");
         Console.WriteLine("  <anotherApp> | page");
+        Console.WriteLine("  page run <anotherApp> <anotherAppArguments>");
         Console.WriteLine();
         Console.WriteLine("    Page through file <filename> or the output of <anotherApp>, starting right after the substring <pattern> (or position 0 if unspecified).");
         Console.WriteLine();
