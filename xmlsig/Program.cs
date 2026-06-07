@@ -32,7 +32,7 @@ namespace xmlsig
             signedXml.LoadXml(nodeList[0] as XmlElement);
 
             var byteCert = Convert.FromBase64String(securityToken);
-            var cert = new X509Certificate2(byteCert);
+            var cert = X509CertificateLoader.LoadCertificate(byteCert);
 
             return signedXml.CheckSignature(cert, true);
         }
@@ -91,7 +91,7 @@ namespace xmlsig
             return nodeList;
         }
 
-        public XmlElement GetXml()
+        public new XmlElement GetXml()
         {
             return base.GetXml();
         }

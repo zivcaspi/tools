@@ -44,7 +44,7 @@ public static class Program
         return 0;
     }
 
-    private static void WriteRule(string text = null)
+    private static void WriteRule(string? text = null)
     {
         if (string.IsNullOrWhiteSpace(text))
         {

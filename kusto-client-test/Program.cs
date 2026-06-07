@@ -8,6 +8,8 @@ using Kusto.Data;
 using Kusto.Data.Common;
 using Kusto.Data.Net.Client;
 
+#pragma warning disable SYSLIB0014 // ServicePointManager is obsolete — this tool intentionally tests its behavior
+
 public class Program
 {
     static void Main(string[] args)

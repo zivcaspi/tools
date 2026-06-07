@@ -48,11 +48,11 @@ namespace ztelnet
 		private string ScriptName;
 		private int InterActionDelay_ms;
 
-		protected override void OnClosed( EventArgs e  )
+		protected override void OnFormClosed( FormClosedEventArgs e )
 		{
 			GoingDown = true;
 			ActionDisconnect();
-		} // OnClosed
+		} // OnFormClosed
 
 		private bool ParseScriptArg( string arg )
 		{

@@ -1,0 +1,17 @@
+<Solution>
+  <Project Path="as-unc\as-unc.csproj" />
+  <Project Path="Benchmark\Benchmark.csproj" />
+  <Project Path="fileverex\fileverex.csproj" />
+  <Project Path="FindDupLines\FindDupLines.csproj" />
+  <Project Path="kusto-client-test\kusto-client-test.csproj" />
+  <Project Path="page\page.csproj" />
+  <Project Path="urlshow\urlshow.csproj" />
+  <Project Path="xmlsig\xmlsig.csproj" />
+  <Project Path="zget\zget.csproj" />
+  <!--<Project Path="zget-old\zget.csproj" Name="zget-old" />-->
+  <Project Path="ztelnet\ztelnet.csproj" />
+  <Project Path="ztime\ztime.csproj" />
+  <Project Path="show_args\show_args.csproj" />
+  <Project Path="TempFolderCleanup\TempFolderCleanup.csproj" />
+  <Project Path="zwhoami\zwhoami.vcxproj" Id="816541aa-7903-45d8-8a66-233863ea9cbb" />
+</Solution>

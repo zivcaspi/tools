@@ -4,6 +4,7 @@
 **/bin
 **/obj
 **/target
+**/artifacts
 **/.vs
 **/*.suo
 **/*.user

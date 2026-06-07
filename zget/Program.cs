@@ -520,7 +520,9 @@ namespace zget
                             Console.WriteLine("  Server cert: NotAfter ={0}", cert2.NotAfter.ToString("G"));
 
                             // Write out all get properties whose type is a string that we haven't written out previously
+#pragma warning disable IL2075 // Reflection on X509Certificate2 properties for diagnostic output
                             foreach (var property in cert2.GetType().GetProperties())
+#pragma warning restore IL2075
                             {
                                 var name = property.Name;
                                 if (name != "Issuer" && name != "Subject")

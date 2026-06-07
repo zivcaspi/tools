@@ -188,7 +188,7 @@ public sealed class ExtendedFileVersionInfo : IDisposable
     unsafe public bool TryGetVersionString(string name, out string result)
     {
         //Ensure.ArgIsNotNullOrWhiteSpace(name, "name");
-        Debug.Assert(m_buffer != null);
+        Debug.Assert(m_buffer != IntPtr.Zero);
 
         if (!ExtendedEnvironment.IsWindows)
         {

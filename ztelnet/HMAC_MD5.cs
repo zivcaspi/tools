@@ -60,7 +60,7 @@ namespace Toolbox
 			// If key is longer than 64 bytes, reset it to key=MD5(key)
 			if ( key.Length > 64 ) 
 			{
-				md5 = new MD5CryptoServiceProvider();
+				md5 = MD5.Create();
 				key = md5.ComputeHash( key );
 			}
 
@@ -85,10 +85,10 @@ namespace Toolbox
 			}
 
 			// Perform inner MD5
-			byte[] digest = Transform( new MD5CryptoServiceProvider(), k_ipad, data );
+			byte[] digest = Transform( MD5.Create(), k_ipad, data );
 
 			// Perform outer MD5
-			digest = Transform( new MD5CryptoServiceProvider(), k_opad, digest );
+			digest = Transform( MD5.Create(), k_opad, digest );
 
 			/*
 			System.Diagnostics.Debug.Write( "= ..." );
