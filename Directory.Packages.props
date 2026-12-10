@@ -1,13 +1,11 @@
 <Project>
-
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
-
   <ItemGroup>
     <PackageVersion Include="BenchmarkDotNet" Version="0.13.3" />
     <PackageVersion Include="Microsoft.Azure.Kusto.Data" Version="14.1.2" />
+    <PackageVersion Include="System.CommandLine" Version="3.0.1" />
     <PackageVersion Include="System.Security.Cryptography.Xml" Version="10.0.8" />
   </ItemGroup>
-
 </Project>

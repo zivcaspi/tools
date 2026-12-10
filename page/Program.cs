@@ -1,7 +1,25 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipelines;
 using System.Text;
+using System.Threading.Tasks;
+
+// Syntax:
+//
+// 1. Page through the contents of a file:
+//
+//    page.exe -file <filetosearch> [-pattern <pattern>] [-rewind <numlines>]
+//
+// 2. Page through the output of an app:
+//
+//    page.exe [-pattern <pattern>] [-rewind <numlines>] -run -- <app.exe> <arguments for app>
+//    app.exe | page.exe [-pattern <pattern>] [-rewind <numlines>]
+//
+// 3. Diff two files
+//
+//    page.exe -diff <file1> <file2>
+
 
 class Program
 {
@@ -13,6 +31,7 @@ class Program
 
     private StringBuilder m_sb = new StringBuilder();
     private string? m_pattern = null;
+    private int m_numLinesToRewind;
 
     public Program()
     {
@@ -20,65 +39,70 @@ class Program
 
     public int Run(string[] args)
     {
-        if (args.Length == 0 && Console.IsInputRedirected)
+        var pageOptions = CommandLine.Parse(args);
+        m_pattern = pageOptions.Pattern;
+        if (m_pattern != null)
         {
-            return PageStandardInput();
+            m_numLinesToRewind = pageOptions.NumLinesToRewind ?? 5;
         }
 
-        if (args.Length == 0 || string.IsNullOrEmpty(args[0]))
+        switch (pageOptions.Mode)
         {
-            return Usage();
-        }
+            case PageMode.File:
+                return PageFile(pageOptions.File!);
 
-        if (args[0] == "diff")
-        {
-            return Diff(args);
-        }
-        else if (args[0] == "run")
-        {
-            return RunApp(args);
-        }
-        else
-        {
-            return Page(args);
+            case PageMode.Run:
+                return PageRunAppResults(pageOptions.Executable!, pageOptions.ExecutableArguments!);
+
+            case PageMode.Diff:
+                return Diff(pageOptions.DiffFile1!, pageOptions.DiffFile2!);
+
+            case PageMode.Stdin:
+                return PageStandardInput();
+
+            case PageMode.Help:
+                return Usage();
+
+            default:
+                return 1;
         }
     }
 
-    public int RunApp(string[] args)
+    public int PageRunAppResults(string executable, string[] executableOptions)
     {
-        if (args.Length < 2)
-        {
-            Console.WriteLine(">>> Missing app <<<");
-            return 1;
-        }
-
-        var app = args[1];
-        var appArgs = new string[0];
-        if (args.Length > 2)
-        {
-            appArgs = new string[args.Length - 2];
-            for (int i = 2; i < args.Length; i++)
-            {
-                appArgs[i - 2] = args[i];
-            }
-        }
-
         // TODO: Need to run the child process so that it gets terminated if we are terminated.
-        var psi = new System.Diagnostics.ProcessStartInfo(app, appArgs);
-        var process = new System.Diagnostics.Process();
-        process.StartInfo = psi;
-        psi.RedirectStandardOutput = true;
-        process.OutputDataReceived += (object sender, DataReceivedEventArgs e) => { Process_AppDataReceived(true, sender, e); };
-        psi.RedirectStandardError = true;
-        process.ErrorDataReceived += (object sender, DataReceivedEventArgs e) => { Process_AppDataReceived(false, sender, e); };
+        var pipe = new Pipe(new PipeOptions(
+            pauseWriterThreshold: 1024 * 1024,
+            resumeWriterThreshold: 512 * 1024));
+        Stream writeStream = pipe.Writer.AsStream();
+        Stream readStream = pipe.Reader.AsStream();
 
-        process.Start();
+        // Run the application on a different thread and pipe its output to the writeStream
+        Task.Run(() =>
+        {
+            using var writer = new StreamWriter(writeStream);
+            var psi = new System.Diagnostics.ProcessStartInfo(executable, executableOptions);
+            var process = new System.Diagnostics.Process();
+            process.StartInfo = psi;
+            psi.RedirectStandardOutput = true;
+            process.OutputDataReceived += (object sender, DataReceivedEventArgs e) => {
+                writer.WriteLine(e.Data); // TODO: This is the simple but wrong version (we assume newlines). A better model is to read Process.StandardOutput.BaseStream and Process.StandardError.BaseStream in parallel
+                // Process_AppDataReceived(true, sender, e);
+            };
+            psi.RedirectStandardError = true;
+            process.ErrorDataReceived += (object sender, DataReceivedEventArgs e) => {
+                writer.WriteLine(e.Data); // TODO: Add red colors?
+                // Process_AppDataReceived(false, sender, e);
+            };
 
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-        process.WaitForExit();
+            process.Start();
 
-        return process.ExitCode;
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            process.WaitForExit();
+        });
+
+        return PageImpl(readStream, Console.In);
     }
 
     private object m_lock = new object();
@@ -101,17 +125,10 @@ class Program
         }
     }
 
-    public int Diff(string[] args)
+    public int Diff(string lhs, string rhs)
     {
-        if (args.Length < 3)
-        {
-            return Usage();
-        }
-
-        var lhs = args[1];
         CheckFileExists(lhs);
 
-        var rhs = args[2];
         CheckFileExists(rhs);
 
         (int nLines, int width) = GetConsoleWindow();
@@ -122,6 +139,8 @@ class Program
         using var leftReader = new StreamReader(leftFile, detectEncodingFromByteOrderMarks: true, bufferSize: 4096);
         using var rightReader = new StreamReader(rightFile, detectEncodingFromByteOrderMarks: true, bufferSize: 4096);
 
+        // TODO: Implement ReadLine
+        /*
         var done = false;
         while (!done)
         {
@@ -141,6 +160,7 @@ class Program
             Console.WriteLine(rightLine);
             return 1;
         }
+        */
 
         return 0;
     }
@@ -160,15 +180,9 @@ class Program
         }
     }
 
-    public int Page(string[] args)
+    public int PageFile(string lhs)
     {
-        var lhs = args[0];
         CheckFileExists(lhs);
-
-        if (args.Length > 1 && !string.IsNullOrWhiteSpace(args[1]))
-        {
-            m_pattern = args[1];
-        }
 
         using (var file = OpenForRead(lhs))
         {
@@ -180,106 +194,93 @@ class Program
     {
         (int nLines, int width) = GetConsoleWindow();
 
-        using (var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true, bufferSize: 4096))
+        using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true, bufferSize: 4096);
+        using var lineReader = new RewindableLineReader(reader);
+
+        if (!string.IsNullOrEmpty(m_pattern))
         {
-            if (!string.IsNullOrEmpty(m_pattern))
+            if (!ReadUntilPattern(lineReader, m_pattern))
             {
-                if (!ReadUntilPattern(reader, m_pattern))
-                {
-                    Console.WriteLine(">>> Pattern not found <<<");
-                    return 0;
-                }
-            }
-
-            nLines -= 1; // The text to press ENTER will need a line
-
-            var done = false;
-            while (!done)
-            {
-                for (int i = 0; i < nLines; i++)
-                {
-                    var line = ReadLine(reader, width);
-                    if (line == null)
-                    {
-                        done = true;
-                        break;
-                    }
-                    Console.WriteLine(line);
-                }
-
-                if (!done)
-                {
-                    // TODO: Just wait for input... In the future we'll remove this line and continue again
-                    Console.Write(">>> Press ENTER to continue <<<");
-                    var line =  consoleInput.ReadLine(); // Console.In is redirected, so we must read from "CONIN$"/TTY
-                    if (line == "q" || line == "exit")
-                    {
-                        Console.WriteLine("Quitting.");
-                        done = true;
-                    }
-
-                    // Remove the banner etc.
-                    Console.Write("\x1b[1A"); // move up 1 line (the newline by the user)
-
-                    // Erase line 1
-                    Console.Write("\x1b[2K");
-                    Console.Write("\x1b[1B");
-
-                    // Erase line 2 (the user's ENTER line)
-                    Console.Write("\x1b[2K");
-
-                    // Move back up to original cursor position
-                    Console.Write("\x1b[1A");
-                    Console.Write("\x1b[0G");
-                }
+                Console.WriteLine(">>> Pattern not found <<<");
+                return 0;
             }
         }
+
+        // TODO: Accept the number of lines from input?
+        // Go back in time
+        lineReader.RewindLines(m_numLinesToRewind);
+
+        nLines -= 1; // The text to press ENTER will need a line
+
+        var done = false;
+        while (!done)
+        {
+            for (int i = 0; i < nLines; i++)
+            {
+                var line = ReadLine(lineReader, width);
+                if (line == null)
+                {
+                    done = true;
+                    break;
+                }
+                Console.WriteLine(line);
+            }
+
+            if (!done)
+            {
+                // TODO: Just wait for input... In the future we'll remove this line and continue again
+                Console.Write(">>> Press ENTER to continue <<<");
+                var line =  consoleInput.ReadLine(); // Console.In is redirected, so we must read from "CONIN$"/TTY
+                if (line == "q" || line == "exit")
+                {
+                    Console.WriteLine("Quitting.");
+                    done = true;
+                }
+
+                // Remove the banner etc.
+                Console.Write("\x1b[1A"); // move up 1 line (the newline by the user)
+
+                // Erase line 1
+                Console.Write("\x1b[2K");
+                Console.Write("\x1b[1B");
+
+                // Erase line 2 (the user's ENTER line)
+                Console.Write("\x1b[2K");
+
+                // Move back up to original cursor position
+                Console.Write("\x1b[1A");
+                Console.Write("\x1b[0G");
+            }
+        }
+
         return 0;
     }
 
-    private unsafe static bool ReadUntilPattern(TextReader reader, string pattern)
+    private static bool ReadUntilPattern(RewindableLineReader lineReader, string pattern)
     {
-        long pos;
-
-        // An optimization for single-character patterns
-        // TODO: In this case how does the caller know which position we are in the buffer? We need to tell it that! Currently it'll simply start showing N characters _after_ the change (depending on the sizeo f the buffer after the pattern)
-        if (pattern.Length == 1)
+        while (true)
         {
-            var ch = pattern[0];
-            var buffer = new char[4096];
-            fixed (char* p = buffer)
+            var line = lineReader.ReadLine();
+            if (line == null)
             {
-                while (true)
-                {
-                    var nCharacters = reader.ReadBlock(buffer, 0, buffer.Length);
-                    if (nCharacters == 0)
-                    {
-                        return false;
-                    }
+                return false;
+            }
 
-                    for (var q = p; q < p + Math.Min(nCharacters, buffer.Length); q++)
-                    {
-                        if (*q == ch)
-                        {
-                            return true;
-                        }
-                    }
-   
-                }
+            if (line.Contains(pattern, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
             }
         }
-
-        pos = FindSubstringInStream.IndexOf(reader.Read, pattern);
-        return pos != -1;
+        return false;
     }
 
     private static int Usage()
     {
         Console.WriteLine("page - a small utility to page through large files");
         Console.WriteLine();
-        Console.WriteLine("  page <filename> [<pattern>]");
+        Console.WriteLine("  page <filename> [-pattern <pattern>]");
         Console.WriteLine("  <anotherApp> | page");
-        Console.WriteLine("  page run <anotherApp> <anotherAppArguments>");
+        Console.WriteLine("  page run [-pattern <pattern>] -- <anotherApp> <anotherAppArguments>");
         Console.WriteLine();
         Console.WriteLine("    Page through file <filename> or the output of <anotherApp>, starting right after the substring <pattern> (or position 0 if unspecified).");
         Console.WriteLine();
@@ -289,8 +290,9 @@ class Program
         return 0;
     }
 
-    private string? ReadLine(TextReader reader, int width)
+    private string? ReadLine(RewindableLineReader lineReader, int width)
     {
+        /*
         m_sb.Clear();
         for (int i = 0; i < width; i++)
         {
@@ -320,7 +322,9 @@ class Program
             }
             m_sb.Append((char)ch);
         }
-        return m_sb.ToString();
+        */
+        var line = lineReader.ReadLine();
+        return line;
     }
 
     private void CheckFileExists(string path)
@@ -362,5 +366,3 @@ class Program
             FileOptions.None);
     }
 }
-
-

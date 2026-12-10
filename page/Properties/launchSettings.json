@@ -1,0 +1,9 @@
+{
+  "profiles": {
+    "page": {
+      "commandName": "Project",
+      "commandLineArgs": "-pattern mcp -run -- git log --all -- .",
+      "workingDirectory": "c:\\git\\msazure\\One\\Azure-Kusto-Service\\Src\\GW"
+    }
+  }
+}
