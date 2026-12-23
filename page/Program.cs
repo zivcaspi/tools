@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipelines;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -25,6 +26,12 @@ class Program
 {
     public static int Main(string[] args)
     {
+        if (args != null && args.Length > 0 && args[0] == "-breakOnStart")
+        {
+            args = args.Skip(1).ToArray()!;
+            System.Diagnostics.Debugger.Launch();
+        }
+
         Program program = new Program();
         return program.Run(args);
     }
@@ -276,17 +283,21 @@ class Program
 
     private static int Usage()
     {
-        Console.WriteLine("page - a small utility to page through large files");
-        Console.WriteLine();
-        Console.WriteLine("  page <filename> [-pattern <pattern>]");
-        Console.WriteLine("  <anotherApp> | page");
-        Console.WriteLine("  page run [-pattern <pattern>] -- <anotherApp> <anotherAppArguments>");
-        Console.WriteLine();
-        Console.WriteLine("    Page through file <filename> or the output of <anotherApp>, starting right after the substring <pattern> (or position 0 if unspecified).");
-        Console.WriteLine();
-        Console.WriteLine("  page diff <filename1> <filename2>");
-        Console.WriteLine();
-        Console.WriteLine("    Page through the diff of the two files.");
+        Console.WriteLine("""
+            page - a small utility to page through large files, either from the beginning, or when the specified pattern is seen.
+
+            page.exe [-breakOnStart] -file <filetosearch> [-pattern <pattern> [-rewind <numlines>]]
+                Page through the lines of a file.
+
+            app.exe | page.exe [-breakOnStart] [-pattern <pattern> [-rewind <numlines>]]
+                Page through the output of an application.
+
+            page.exe [-breakOnStart] [-pattern <pattern>] [-rewind <numlines>] -run -- <app.exe> <arguments for app>
+                Page through the output of an application mimicking pipe for debugging purposes.
+
+            page.exe [-breakOnStart] -diff <file1> <file2>
+                TODO: Needs fixing
+            """);
         return 0;
     }
 
