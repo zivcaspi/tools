@@ -76,6 +76,7 @@ version = "0.1.0"
 dependencies = [
  "anstream",
  "pulldown-cmark",
+ "unicase",
  "windows-sys 0.61.2",
 ]
 

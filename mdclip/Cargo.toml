@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 anstream = "0.6"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+unicase = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

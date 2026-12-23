@@ -10,10 +10,13 @@ The executable is `target\release\mdclip.exe`.
 The tool only adds `Rich Text Format` and `HTML Format` when standard Windows
 plain text is available, neither rich format is present, and the text has a
 clear Markdown signal such as an ATX heading, strong emphasis, explicit link,
-multi-item list, closed code fence, or pipe table. Both formats preserve table
-alignment and add thin gridlines, blue headers, and alternating row fills.
+multi-item list, closed code fence, pipe table, task marker, or footnote
+reference. Both formats preserve table alignment and add thin gridlines, blue
+headers, and alternating row fills. Task lists use printable checkboxes.
+Footnote references link to their definitions in HTML; RTF uses matching
+superscript numbers.
 The tool may skip valid but ambiguous Markdown. Raw HTML is pasted as text,
-images use their descriptions, and RTF links use their labels.
+images use their descriptions, and ordinary RTF links use their labels.
 
 The original text, other formats and clipboard ownership are left in place:
 mdclip uses [Win32's append behavior][append] and never empties the clipboard.

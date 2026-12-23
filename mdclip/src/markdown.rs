@@ -1,11 +1,19 @@
-use std::{fmt::Write as _, io};
+use std::{collections::HashMap, fmt::Write as _, io};
 
 use pulldown_cmark::{
-    Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
+    Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+    html,
 };
+use unicase::UniCase;
 
 fn parser(text: &str) -> Parser<'_> {
-    Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
+    Parser::new_ext(
+        text,
+        Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_FOOTNOTES,
+    )
 }
 
 pub fn looks_like_markdown(text: &str) -> bool {
@@ -17,7 +25,9 @@ pub fn looks_like_markdown(text: &str) -> bool {
             {
                 return true;
             }
-            Event::Start(Tag::Strong | Tag::Strikethrough | Tag::Table(_)) => return true,
+            Event::Start(Tag::Strong | Tag::Strikethrough | Tag::Table(_))
+            | Event::TaskListMarker(_)
+            | Event::FootnoteReference(_) => return true,
             Event::Start(Tag::Link {
                 link_type:
                     LinkType::Inline | LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
@@ -56,6 +66,29 @@ pub fn looks_like_markdown(text: &str) -> bool {
         }
     }
     false
+}
+
+fn checkbox(checked: bool) -> &'static str {
+    if checked {
+        "\u{2611}\u{a0}"
+    } else {
+        "\u{2610}\u{a0}"
+    }
+}
+
+#[derive(Default)]
+struct Footnotes<'a>(HashMap<UniCase<CowStr<'a>>, usize>);
+
+impl<'a> Footnotes<'a> {
+    fn number(&mut self, label: CowStr<'a>) -> usize {
+        let next = self.0.len() + 1;
+        // Match pulldown-cmark's Unicode case folding for footnote labels.
+        *self.0.entry(UniCase::new(label)).or_insert(next)
+    }
+
+    fn destination(&mut self, label: CowStr<'a>) -> String {
+        format!("mdclip_note_{}", self.number(label))
+    }
 }
 
 fn safe_link(url: &str) -> bool {
@@ -123,6 +156,7 @@ pub fn render_html(text: &str) -> io::Result<Vec<u8>> {
     let mut fragment = String::from("<div>");
     let mut links = Vec::new();
     let mut table = TableLayout::default();
+    let mut footnotes = Footnotes::default();
     html::push_html(
         &mut fragment,
         parser(text).filter_map(|event| {
@@ -168,6 +202,19 @@ pub fn render_html(text: &str) -> io::Result<Vec<u8>> {
                 Event::End(TagEnd::TableHead) => "</tr></thead>\n<tbody>\n",
                 Event::End(TagEnd::TableRow) => "</tr>\n",
                 Event::End(TagEnd::Table) => "</tbody></table>\n",
+                Event::TaskListMarker(checked) => {
+                    return Some(Event::Text(checkbox(checked).into()));
+                }
+                Event::FootnoteReference(label) => {
+                    return Some(Event::FootnoteReference(
+                        footnotes.destination(label).into(),
+                    ));
+                }
+                Event::Start(Tag::FootnoteDefinition(label)) => {
+                    return Some(Event::Start(Tag::FootnoteDefinition(
+                        footnotes.destination(label).into(),
+                    )));
+                }
                 Event::Html(text) | Event::InlineHtml(text) => return Some(Event::Text(text)),
                 Event::Start(Tag::Link { ref dest_url, .. }) => {
                     let keep = safe_link(dest_url);
@@ -232,15 +279,16 @@ pub fn render_rtf(text: &str) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct Rtf {
+struct Rtf<'a> {
     output: String,
     paragraph: bool,
     quotes: usize,
     lists: Vec<Option<u64>>,
     table: TableLayout,
+    footnotes: Footnotes<'a>,
 }
 
-impl Rtf {
+impl<'a> Rtf<'a> {
     fn start_paragraph(&mut self, list_item: bool) {
         if self.paragraph {
             return;
@@ -297,7 +345,7 @@ impl Rtf {
         self.output.push(' ');
     }
 
-    fn event(&mut self, event: Event<'_>) {
+    fn event(&mut self, event: Event<'a>) {
         match event {
             Event::Start(Tag::Paragraph | Tag::HtmlBlock) => self.start_paragraph(false),
             Event::Start(Tag::Heading { level, .. }) => {
@@ -361,6 +409,22 @@ impl Rtf {
                     self.output.push_str(r"\bullet\tab ");
                 }
             }
+            Event::TaskListMarker(checked) => {
+                self.start_paragraph(false);
+                self.text(checkbox(checked));
+            }
+            Event::FootnoteReference(label) => {
+                self.start_paragraph(false);
+                let number = self.footnotes.number(label);
+                write!(self.output, "{{\\super {number}}}").unwrap();
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                self.end_paragraph();
+                self.start_paragraph(false);
+                let number = self.footnotes.number(label);
+                write!(self.output, "{{\\super {number}}}\\~").unwrap();
+            }
+            Event::End(TagEnd::FootnoteDefinition) => self.end_paragraph(),
             Event::Start(Tag::Strong) => self.output.push_str(r"{\b "),
             Event::Start(Tag::Emphasis) => self.output.push_str(r"{\i "),
             Event::Start(Tag::Strikethrough) => self.output.push_str(r"{\strike "),
@@ -430,6 +494,8 @@ Between tables.
             "1. first\r\n2. second",
             "~~~rust\r\nlet answer = 42;\r\n~~~~",
             "| Stage | Duration |\r\n| --- | --- |\r\n| Plan | 2:17 |",
+            "- [ ] One task",
+            "A source.[^ref]\n\n[^ref]: The note.",
         ] {
             assert!(looks_like_markdown(text), "{text:?}");
         }
@@ -443,9 +509,49 @@ Between tables.
             "```rust\nUnclosed fence",
             "    **indented code**",
             "| Stage | Duration |\n| Plan | 2:17 |",
+            "Plain prose with an unresolved reference.[^ref]",
         ] {
             assert!(!looks_like_markdown(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn task_lists_preserve_checked_state_as_printable_text() {
+        let markdown = "- [x] **Done**\n\n  - [ ] Still pending\n  - Ordinary item";
+        let html = String::from_utf8(render_html(markdown).unwrap()).unwrap();
+        assert!(html.contains("\u{2611}\u{a0}<strong>Done</strong>"));
+        assert!(html.contains("\u{2610}\u{a0}Still pending"));
+        assert!(html.contains("<li>Ordinary item</li>"));
+        assert!(!html.contains("<input"));
+
+        let rtf = String::from_utf8(render_rtf(markdown)).unwrap();
+        assert!(rtf.contains(r"\u9745?\u160?{\b Done}"));
+        assert!(rtf.contains(r"\u9744?\u160?Still pending"));
+        assert!(rtf.contains(r"\bullet\tab Ordinary item"));
+    }
+
+    #[test]
+    fn repeated_footnote_references_resolve_to_the_same_definition_in_both_formats() {
+        let markdown = "One[^Straße], two[^second], one again[^STRASSE]. Missing[^missing].\n\n\
+                        [^second]: Second note.\n\n[^straße]: *First note.*";
+        let html = String::from_utf8(render_html(markdown).unwrap()).unwrap();
+        assert_eq!(
+            html.matches(r##"<a href="#mdclip_note_1">1</a>"##).count(),
+            2
+        );
+        assert!(html.contains(r##"<a href="#mdclip_note_2">2</a>"##));
+        assert_eq!(html.matches(r#"id="mdclip_note_1""#).count(), 1);
+        assert!(
+            html.contains(r#"id="mdclip_note_1"><sup class="footnote-definition-label">1</sup>"#)
+        );
+        assert!(html.contains("<em>First note.</em>"));
+        assert!(html.contains("Missing[^missing]."));
+
+        let rtf = String::from_utf8(render_rtf(markdown)).unwrap();
+        assert!(rtf.contains(r"One{\super 1}, two{\super 2}, one again{\super 1}."));
+        assert!(rtf.contains(r"{\super 2}\~Second note."));
+        assert!(rtf.contains(r"{\super 1}\~{\i First note.}"));
+        assert!(rtf.contains("Missing[^missing]."));
     }
 
     #[test]
