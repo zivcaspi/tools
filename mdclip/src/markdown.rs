@@ -1,11 +1,11 @@
 use std::{fmt::Write as _, io};
 
 use pulldown_cmark::{
-    CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
+    Alignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
 };
 
 fn parser(text: &str) -> Parser<'_> {
-    Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH)
+    Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
 }
 
 pub fn looks_like_markdown(text: &str) -> bool {
@@ -17,7 +17,7 @@ pub fn looks_like_markdown(text: &str) -> bool {
             {
                 return true;
             }
-            Event::Start(Tag::Strong | Tag::Strikethrough) => return true,
+            Event::Start(Tag::Strong | Tag::Strikethrough | Tag::Table(_)) => return true,
             Event::Start(Tag::Link {
                 link_type:
                     LinkType::Inline | LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
@@ -134,6 +134,14 @@ struct Rtf {
     paragraph: bool,
     quotes: usize,
     lists: Vec<Option<u64>>,
+    table: RtfTable,
+}
+
+#[derive(Default)]
+struct RtfTable {
+    alignments: Vec<Alignment>,
+    column: usize,
+    header: bool,
 }
 
 impl Rtf {
@@ -152,6 +160,38 @@ impl Rtf {
         if self.paragraph {
             self.output.push_str("\\par\n");
             self.paragraph = false;
+        }
+    }
+
+    fn start_table_row(&mut self, header: bool) {
+        const TABLE_WIDTH: usize = 9_000; // Twips (6.25 inches).
+        self.table.header = header;
+        self.table.column = 0;
+        let indent = (self.quotes + self.lists.len()) * 360;
+        let columns = self.table.alignments.len();
+        let width = (TABLE_WIDTH.saturating_sub(indent) / columns).max(1);
+        write!(self.output, "\\trowd\\trgaph80\\trleft{indent}").unwrap();
+        if header {
+            self.output.push_str(r"\trhdr");
+        }
+        for column in 1..=columns {
+            write!(self.output, "\\cellx{}", indent + column * width).unwrap();
+        }
+        self.output.push('\n');
+    }
+
+    fn start_table_cell(&mut self) {
+        let alignment = match self.table.alignments[self.table.column] {
+            Alignment::Center => r"\qc ",
+            Alignment::Right => r"\qr ",
+            Alignment::Left | Alignment::None => r"\ql ",
+        };
+        self.table.column += 1;
+        self.paragraph = true;
+        self.output.push_str(r"\pard\intbl");
+        self.output.push_str(alignment);
+        if self.table.header {
+            self.output.push_str(r"{\b ");
         }
     }
 
@@ -194,6 +234,22 @@ impl Rtf {
             Event::End(TagEnd::List(_)) => {
                 self.lists.pop();
             }
+            Event::Start(Tag::Table(alignments)) => {
+                self.end_paragraph();
+                self.table.alignments = alignments;
+            }
+            Event::Start(Tag::TableHead) => self.start_table_row(true),
+            Event::Start(Tag::TableRow) => self.start_table_row(false),
+            Event::Start(Tag::TableCell) => self.start_table_cell(),
+            Event::End(TagEnd::TableCell) => {
+                if self.table.header {
+                    self.output.push('}');
+                }
+                self.output.push_str(r"\cell ");
+                self.paragraph = false;
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => self.output.push_str("\\row\n"),
+            Event::End(TagEnd::Table) => self.output.push_str("\\pard\n"),
             Event::Start(Tag::Item) => {
                 self.start_paragraph(true);
                 if let Some(Some(number)) = self.lists.last_mut() {
@@ -250,6 +306,19 @@ impl Rtf {
 mod tests {
     use super::*;
 
+    const TABLES: &str = r#"
+| Query | Duration | Detail |
+| :--- | ---: | :---: |
+| `union` (cached ∪ live \| where false) | 2:17 | **Failed** |
+| Planning |  | 07:51 → 07:52 |
+
+Between tables.
+
+| Week | Queries |
+| --- | --- |
+| Dec 20 | 3 |
+"#;
+
     #[test]
     fn requires_clear_markdown_syntax() {
         for text in [
@@ -258,6 +327,7 @@ mod tests {
             "[label](https://example.com)",
             "1. first\r\n2. second",
             "~~~rust\r\nlet answer = 42;\r\n~~~~",
+            "| Stage | Duration |\r\n| --- | --- |\r\n| Plan | 2:17 |",
         ] {
             assert!(looks_like_markdown(text), "{text:?}");
         }
@@ -270,9 +340,45 @@ mod tests {
             "`one inline code span`",
             "```rust\nUnclosed fence",
             "    **indented code**",
+            "| Stage | Duration |\n| Plan | 2:17 |",
         ] {
             assert!(!looks_like_markdown(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn html_preserves_table_structure_and_inline_formatting() {
+        let html = String::from_utf8(render_html(TABLES).unwrap()).unwrap();
+        assert_eq!(html.matches("<table>").count(), 2);
+        assert_eq!(html.matches("<tr>").count(), 5);
+        assert!(html.contains(r#"<th style="text-align: right">Duration</th>"#));
+        assert!(html.contains(
+            r#"<td style="text-align: left"><code>union</code> (cached ∪ live | where false)</td>"#
+        ));
+        assert!(html.contains(r#"<td style="text-align: center"><strong>Failed</strong></td>"#));
+        assert!(html.contains(r#"<td style="text-align: right"></td>"#));
+        assert!(html.contains("</table>\n<p>Between tables.</p>\n<table>"));
+    }
+
+    #[test]
+    fn rtf_preserves_table_rows_cells_and_inline_formatting() {
+        let rtf = String::from_utf8(render_rtf(TABLES)).unwrap();
+        let mut rows = rtf.split(r"\trowd").skip(1);
+        for (columns, header) in [(3, true), (3, false), (3, false), (2, true), (2, false)] {
+            let (row, _) = rows.next().unwrap().split_once("\\row\n").unwrap();
+            assert_eq!(row.contains(r"\trhdr"), header);
+            assert_eq!(row.matches(r"\cellx").count(), columns);
+            assert_eq!(row.matches(r"\cell ").count(), columns);
+            assert_eq!(row.matches(r"\pard\intbl").count(), columns);
+        }
+        assert!(rows.next().is_none());
+        assert!(rtf.contains(r"\qr {\b Duration}\cell "));
+        assert!(rtf.contains(r"{\f1 union} (cached \u8746? live | where false)\cell "));
+        assert!(rtf.contains(r"\qc {\b Failed}\cell "));
+        assert!(rtf.contains(r"\qr \cell "));
+        assert!(rtf.contains(r"\qc 07:51 \u8594? 07:52\cell "));
+        assert!(rtf.contains("\\row\n\\pard"));
+        assert!(rtf.contains("Between tables.\\par\n\\trowd"));
     }
 
     #[test]
