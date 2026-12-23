@@ -66,21 +66,119 @@ fn safe_link(url: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
+enum TableColor {
+    Grid = 1,
+    Header,
+    White,
+    Stripe,
+    Text,
+}
+
+impl TableColor {
+    const PALETTE: [u32; 5] = [0x8799ad, 0xdce9f7, 0xffffff, 0xf0f5fa, 0x18283a];
+
+    fn rgb(self) -> u32 {
+        Self::PALETTE[self as usize - 1]
+    }
+}
+
+#[derive(Default)]
+struct TableLayout {
+    alignments: Vec<Alignment>,
+    column: usize,
+    header: bool,
+    striped: bool,
+}
+
+impl TableLayout {
+    fn start_row(&mut self, header: bool) {
+        self.header = header;
+        self.column = 0;
+        self.striped = !header && !self.striped;
+    }
+
+    fn next_alignment(&mut self) -> Alignment {
+        let alignment = self.alignments[self.column];
+        self.column += 1;
+        alignment
+    }
+
+    fn fill(&self) -> TableColor {
+        if self.header {
+            TableColor::Header
+        } else if self.striped {
+            TableColor::Stripe
+        } else {
+            TableColor::White
+        }
+    }
+
+    fn html_tag(&self) -> &'static str {
+        if self.header { "th" } else { "td" }
+    }
+}
+
 pub fn render_html(text: &str) -> io::Result<Vec<u8>> {
     let mut fragment = String::from("<div>");
     let mut links = Vec::new();
+    let mut table = TableLayout::default();
     html::push_html(
         &mut fragment,
-        parser(text).filter_map(|event| match event {
-            Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
-            Event::Start(Tag::Link { ref dest_url, .. }) => {
-                let keep = safe_link(dest_url);
-                links.push(keep);
-                keep.then_some(event)
-            }
-            Event::End(TagEnd::Link) => links.pop().unwrap_or(false).then_some(event),
-            Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => None,
-            _ => Some(event),
+        parser(text).filter_map(|event| {
+            // Only renderer-generated table markup bypasses the raw-HTML escaping below.
+            let markup = match event {
+                Event::Start(Tag::Table(alignments)) => {
+                    table = TableLayout {
+                        alignments,
+                        ..TableLayout::default()
+                    };
+                    "<table style=\"border-collapse:collapse;\">\n"
+                }
+                Event::Start(Tag::TableHead) => {
+                    table.start_row(true);
+                    "<thead><tr>"
+                }
+                Event::Start(Tag::TableRow) => {
+                    table.start_row(false);
+                    "<tr>"
+                }
+                Event::Start(Tag::TableCell) => {
+                    let alignment = match table.next_alignment() {
+                        Alignment::Center => "center",
+                        Alignment::Right => "right",
+                        Alignment::Left | Alignment::None => "left",
+                    };
+                    let tag = table.html_tag();
+                    let scope = if table.header { " scope=\"col\"" } else { "" };
+                    let fill = table.fill().rgb();
+                    let grid = TableColor::Grid.rgb();
+                    let color = TableColor::Text.rgb();
+                    return Some(Event::Html(
+                        format!(
+                            "<{tag}{scope} style=\"text-align:{alignment};vertical-align:top;\
+                         padding:4px 8px;border:1px solid #{grid:06x};\
+                         background-color:#{fill:06x};color:#{color:06x};\">"
+                        )
+                        .into(),
+                    ));
+                }
+                Event::End(TagEnd::TableCell) if table.header => "</th>",
+                Event::End(TagEnd::TableCell) => "</td>",
+                Event::End(TagEnd::TableHead) => "</tr></thead>\n<tbody>\n",
+                Event::End(TagEnd::TableRow) => "</tr>\n",
+                Event::End(TagEnd::Table) => "</tbody></table>\n",
+                Event::Html(text) | Event::InlineHtml(text) => return Some(Event::Text(text)),
+                Event::Start(Tag::Link { ref dest_url, .. }) => {
+                    let keep = safe_link(dest_url);
+                    links.push(keep);
+                    return keep.then_some(event);
+                }
+                Event::End(TagEnd::Link) => return links.pop().unwrap_or(false).then_some(event),
+                Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => return None,
+                _ => return Some(event),
+            };
+            Some(Event::Html(markup.into()))
         }),
     );
     fragment.push_str("</div>");
@@ -115,10 +213,15 @@ fn wrap_cf_html(fragment: &str) -> io::Result<Vec<u8>> {
 pub fn render_rtf(text: &str) -> Vec<u8> {
     let mut rtf = Rtf {
         output: String::from(
-            r"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0 Calibri;}{\f1 Consolas;}}\f0\fs22 ",
+            r"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0 Calibri;}{\f1 Consolas;}}{\colortbl;",
         ),
         ..Rtf::default()
     };
+    for rgb in TableColor::PALETTE {
+        let [_, red, green, blue] = rgb.to_be_bytes();
+        write!(rtf.output, "\\red{red}\\green{green}\\blue{blue};").unwrap();
+    }
+    rtf.output.push_str(r"}\f0\fs22 ");
     for event in parser(text) {
         rtf.event(event);
     }
@@ -134,14 +237,7 @@ struct Rtf {
     paragraph: bool,
     quotes: usize,
     lists: Vec<Option<u64>>,
-    table: RtfTable,
-}
-
-#[derive(Default)]
-struct RtfTable {
-    alignments: Vec<Alignment>,
-    column: usize,
-    header: bool,
+    table: TableLayout,
 }
 
 impl Rtf {
@@ -165,8 +261,7 @@ impl Rtf {
 
     fn start_table_row(&mut self, header: bool) {
         const TABLE_WIDTH: usize = 9_000; // Twips (6.25 inches).
-        self.table.header = header;
-        self.table.column = 0;
+        self.table.start_row(header);
         let indent = (self.quotes + self.lists.len()) * 360;
         let columns = self.table.alignments.len();
         let width = (TABLE_WIDTH.saturating_sub(indent) / columns).max(1);
@@ -174,25 +269,32 @@ impl Rtf {
         if header {
             self.output.push_str(r"\trhdr");
         }
+        let grid = TableColor::Grid as usize;
+        let fill = self.table.fill() as usize;
         for column in 1..=columns {
+            for side in ['t', 'l', 'b', 'r'] {
+                write!(self.output, "\\clbrdr{side}\\brdrs\\brdrw12\\brdrcf{grid}").unwrap();
+            }
+            write!(self.output, "\\clcbpat{fill}").unwrap();
             write!(self.output, "\\cellx{}", indent + column * width).unwrap();
         }
         self.output.push('\n');
     }
 
     fn start_table_cell(&mut self) {
-        let alignment = match self.table.alignments[self.table.column] {
+        let alignment = match self.table.next_alignment() {
             Alignment::Center => r"\qc ",
             Alignment::Right => r"\qr ",
             Alignment::Left | Alignment::None => r"\ql ",
         };
-        self.table.column += 1;
         self.paragraph = true;
         self.output.push_str(r"\pard\intbl");
         self.output.push_str(alignment);
+        write!(self.output, "{{\\cf{}", TableColor::Text as usize).unwrap();
         if self.table.header {
-            self.output.push_str(r"{\b ");
+            self.output.push_str(r"\b");
         }
+        self.output.push(' ');
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -236,16 +338,16 @@ impl Rtf {
             }
             Event::Start(Tag::Table(alignments)) => {
                 self.end_paragraph();
-                self.table.alignments = alignments;
+                self.table = TableLayout {
+                    alignments,
+                    ..TableLayout::default()
+                };
             }
             Event::Start(Tag::TableHead) => self.start_table_row(true),
             Event::Start(Tag::TableRow) => self.start_table_row(false),
             Event::Start(Tag::TableCell) => self.start_table_cell(),
             Event::End(TagEnd::TableCell) => {
-                if self.table.header {
-                    self.output.push('}');
-                }
-                self.output.push_str(r"\cell ");
+                self.output.push_str(r"}\cell ");
                 self.paragraph = false;
             }
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => self.output.push_str("\\row\n"),
@@ -349,34 +451,67 @@ Between tables.
     #[test]
     fn html_preserves_table_structure_and_inline_formatting() {
         let html = String::from_utf8(render_html(TABLES).unwrap()).unwrap();
-        assert_eq!(html.matches("<table>").count(), 2);
-        assert_eq!(html.matches("<tr>").count(), 5);
-        assert!(html.contains(r#"<th style="text-align: right">Duration</th>"#));
-        assert!(html.contains(
-            r#"<td style="text-align: left"><code>union</code> (cached ∪ live | where false)</td>"#
-        ));
-        assert!(html.contains(r#"<td style="text-align: center"><strong>Failed</strong></td>"#));
-        assert!(html.contains(r#"<td style="text-align: right"></td>"#));
-        assert!(html.contains("</table>\n<p>Between tables.</p>\n<table>"));
+        assert_eq!(
+            html.matches(r#"<table style="border-collapse:collapse;">"#)
+                .count(),
+            2
+        );
+        let rows: Vec<_> = html
+            .split("<tr>")
+            .skip(1)
+            .map(|row| row.split_once("</tr>").unwrap().0)
+            .collect();
+        assert_eq!(rows.len(), 5);
+        for (row, cells, fill) in [
+            (rows[0], 3, "#dce9f7"),
+            (rows[1], 3, "#f0f5fa"),
+            (rows[2], 3, "#ffffff"),
+            (rows[3], 2, "#dce9f7"),
+            (rows[4], 2, "#f0f5fa"),
+        ] {
+            assert_eq!(row.matches("border:1px solid #8799ad;").count(), cells);
+            assert_eq!(
+                row.matches(&format!("background-color:{fill};")).count(),
+                cells
+            );
+        }
+        assert!(rows[0].contains(r#"<th scope="col" style="text-align:right;"#));
+        assert!(rows[0].contains(">Duration</th>"));
+        assert!(rows[1].contains("><code>union</code> (cached ∪ live | where false)</td>"));
+        assert!(rows[1].contains(r#"<td style="text-align:center;"#));
+        assert!(rows[1].contains("><strong>Failed</strong></td>"));
+        assert!(rows[2].contains("></td>"));
+        assert!(html.contains("</table>\n<p>Between tables.</p>\n<table "));
     }
 
     #[test]
     fn rtf_preserves_table_rows_cells_and_inline_formatting() {
         let rtf = String::from_utf8(render_rtf(TABLES)).unwrap();
         let mut rows = rtf.split(r"\trowd").skip(1);
-        for (columns, header) in [(3, true), (3, false), (3, false), (2, true), (2, false)] {
+        for (columns, header, fill) in [
+            (3, true, 2),
+            (3, false, 4),
+            (3, false, 3),
+            (2, true, 2),
+            (2, false, 4),
+        ] {
             let (row, _) = rows.next().unwrap().split_once("\\row\n").unwrap();
             assert_eq!(row.contains(r"\trhdr"), header);
             assert_eq!(row.matches(r"\cellx").count(), columns);
             assert_eq!(row.matches(r"\cell ").count(), columns);
             assert_eq!(row.matches(r"\pard\intbl").count(), columns);
+            assert_eq!(row.matches(r"\brdrs\brdrw12\brdrcf1").count(), columns * 4);
+            assert_eq!(
+                row.matches(&format!(r"\clcbpat{fill}\cellx")).count(),
+                columns
+            );
         }
         assert!(rows.next().is_none());
-        assert!(rtf.contains(r"\qr {\b Duration}\cell "));
-        assert!(rtf.contains(r"{\f1 union} (cached \u8746? live | where false)\cell "));
-        assert!(rtf.contains(r"\qc {\b Failed}\cell "));
-        assert!(rtf.contains(r"\qr \cell "));
-        assert!(rtf.contains(r"\qc 07:51 \u8594? 07:52\cell "));
+        assert!(rtf.contains(r"\qr {\cf5\b Duration}\cell "));
+        assert!(rtf.contains(r"{\f1 union} (cached \u8746? live | where false)}\cell "));
+        assert!(rtf.contains(r"\qc {\cf5 {\b Failed}}\cell "));
+        assert!(rtf.contains(r"\qr {\cf5 }\cell "));
+        assert!(rtf.contains(r"\qc {\cf5 07:51 \u8594? 07:52}\cell "));
         assert!(rtf.contains("\\row\n\\pard"));
         assert!(rtf.contains("Between tables.\\par\n\\trowd"));
     }
